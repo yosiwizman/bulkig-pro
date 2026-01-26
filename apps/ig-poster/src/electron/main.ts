@@ -1,9 +1,95 @@
-import { app, BrowserWindow, Menu, Tray, dialog } from 'electron';
+import { app, BrowserWindow, Menu, Tray, dialog, shell } from 'electron';
 import path from 'path';
 import fs from 'fs';
+import os from 'os';
 import { spawn, type ChildProcess } from 'child_process';
 import fetch from 'node-fetch';
 import { decrypt } from '../secure';
+
+// ========== FIRST-RUN DIAGNOSTICS ==========
+// These run BEFORE anything else to capture startup issues
+const DIAGNOSTICS_VERSION = '0.1.2';
+
+function getLogsFolder(): string {
+  // Use userData path for logs - this is available even before app.ready
+  const userDataPath = app.getPath('userData');
+  const logsFolder = path.join(userDataPath, 'BulkIG-Pro');
+  try { fs.mkdirSync(logsFolder, { recursive: true }); } catch {}
+  return logsFolder;
+}
+
+function writeStartupLog(message: string, data?: Record<string, unknown>): void {
+  try {
+    const logsFolder = getLogsFolder();
+    const logPath = path.join(logsFolder, 'startup.log');
+    const timestamp = new Date().toISOString();
+    const entry = `[${timestamp}] ${message}${data ? ' ' + JSON.stringify(data) : ''}\n`;
+    fs.appendFileSync(logPath, entry);
+  } catch {}
+}
+
+function writeCrashLog(error: Error | string, context: string): void {
+  try {
+    const logsFolder = getLogsFolder();
+    const logPath = path.join(logsFolder, 'crash.log');
+    const timestamp = new Date().toISOString();
+    const errorStr = error instanceof Error ? `${error.message}\n${error.stack}` : String(error);
+    const entry = `\n========== ${timestamp} ==========\n[${context}]\n${errorStr}\n`;
+    fs.appendFileSync(logPath, entry);
+  } catch {}
+}
+
+function showStartupErrorDialog(title: string, message: string): void {
+  const logsFolder = getLogsFolder();
+  dialog.showMessageBox({
+    type: 'error',
+    title: title,
+    message: message,
+    detail: `Logs folder: ${logsFolder}\n\nCheck startup.log and crash.log for details.`,
+    buttons: ['Open Logs Folder', 'Close'],
+    defaultId: 0,
+  }).then((result) => {
+    if (result.response === 0) {
+      shell.openPath(logsFolder);
+    }
+  }).catch(() => {});
+}
+
+// Log startup immediately
+writeStartupLog('===== APP STARTING =====', {
+  version: DIAGNOSTICS_VERSION,
+  electron: process.versions.electron,
+  node: process.versions.node,
+  platform: process.platform,
+  arch: process.arch,
+  cwd: process.cwd(),
+  execPath: process.execPath,
+  isPackaged: app.isPackaged,
+  cpus: os.cpus().length,
+  totalMemMB: Math.round(os.totalmem() / 1024 / 1024),
+  freeMemMB: Math.round(os.freemem() / 1024 / 1024),
+});
+
+// Global exception handlers
+process.on('uncaughtException', (error) => {
+  console.error('[CRASH] Uncaught Exception:', error);
+  writeCrashLog(error, 'uncaughtException');
+  writeStartupLog('CRASH: uncaughtException', { message: error.message });
+  if (app.isReady()) {
+    showStartupErrorDialog('BulkIG Pro Crashed', `An unexpected error occurred: ${error.message}`);
+  }
+});
+
+process.on('unhandledRejection', (reason) => {
+  const error = reason instanceof Error ? reason : new Error(String(reason));
+  console.error('[CRASH] Unhandled Rejection:', error);
+  writeCrashLog(error, 'unhandledRejection');
+  writeStartupLog('CRASH: unhandledRejection', { message: error.message });
+});
+
+writeStartupLog('Exception handlers registered');
+
+// ========== END DIAGNOSTICS INIT ==========
 
 // FIX: Prevent multiple instances (fixes 20+ process bug)
 const gotTheLock = app.requestSingleInstanceLock();
@@ -73,9 +159,12 @@ async function waitForServer(base = 'http://localhost:4011', timeoutMs = 30000) 
 }
 
 function startServer() {
+  writeStartupLog('startServer() called');
+  
   // Don't start multiple servers
   if (serverProcess && !serverProcess.killed) {
     console.log('[ELECTRON] Server already running');
+    writeStartupLog('Server already running, skipping');
     return;
   }
   
@@ -196,7 +285,25 @@ ${alternativePaths.map(p => '- ' + p).join('\n')}
     // Catch spawn errors explicitly (important on macOS hardened runtime)
     serverProcess.on('error', (err) => {
       console.error('[SERVER ERROR] spawn failed:', err);
+      writeCrashLog(err as Error, 'server spawn error');
+      writeStartupLog('SERVER SPAWN ERROR', { message: (err as any)?.message || String(err) });
       try { fs.appendFileSync(errorLog, `\n[SPAWN ERROR] ${new Date().toISOString()} ${String(err?.stack || err)}\n`); } catch {}
+      
+      // Show MessageBox with Open Logs Folder button
+      const logsFolder = getLogsFolder();
+      dialog.showMessageBox({
+        type: 'error',
+        title: 'Server Failed to Start',
+        message: 'BulkIG Pro\'s internal server could not be launched.',
+        detail: `Error: ${(err as any)?.message || err}\n\nLogs folder: ${logsFolder}`,
+        buttons: ['Open Logs Folder', 'Close'],
+        defaultId: 0,
+      }).then((result) => {
+        if (result.response === 0) {
+          shell.openPath(logsFolder);
+        }
+      }).catch(() => {});
+      
       // Surface a visible error page to the user
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.loadURL(`data:text/html,
@@ -206,7 +313,7 @@ ${alternativePaths.map(p => '- ' + p).join('\n')}
               <p>BulkIG Pro's internal server could not be launched.</p>
               <p>Please reinstall or move the app to Applications and try again.</p>
               <p>Error: ${String((err as any)?.message || err)}</p>
-              <p>You can also open Console logs: ~/Library/Logs/BulkIG-Pro</p>
+              <p>Logs folder: ${logsFolder}</p>
             </body>
           </html>`);
       }
@@ -224,10 +331,29 @@ ${alternativePaths.map(p => '- ' + p).join('\n')}
   }
   serverProcess.on('exit', (code) => {
     console.log('[SERVER] exited with code', code);
+    writeStartupLog('Server process exited', { code });
     try {
       const { root } = getAppDataRoot();
       fs.appendFileSync(path.join(root, 'server.log'), `\n[EXIT] ${new Date().toISOString()} code=${code}\n`);
     } catch {}
+    
+    // If server exits with non-zero code during startup, show error dialog
+    if (code !== 0 && code !== null) {
+      const logsFolder = getLogsFolder();
+      dialog.showMessageBox({
+        type: 'error',
+        title: 'Server Stopped Unexpectedly',
+        message: `The BulkIG Pro server exited with code ${code}.`,
+        detail: `This may indicate a startup problem.\n\nLogs folder: ${logsFolder}`,
+        buttons: ['Open Logs Folder', 'Close'],
+        defaultId: 0,
+      }).then((result) => {
+        if (result.response === 0) {
+          shell.openPath(logsFolder);
+        }
+      }).catch(() => {});
+    }
+    
     serverProcess = null;
   });
 }
@@ -739,6 +865,83 @@ app.on('ready', () => {
           { label: 'Close', role: 'close', accelerator: 'Command+W' },
           { type: 'separator' },
           { label: 'Bring All to Front', role: 'front' },
+        ],
+      },
+      {
+        label: 'Help',
+        submenu: [
+          {
+            label: 'Open Logs Folder',
+            click: () => {
+              const logsFolder = getLogsFolder();
+              shell.openPath(logsFolder);
+            },
+          },
+          { type: 'separator' },
+          {
+            label: 'Report Issue',
+            click: () => {
+              shell.openExternal('https://github.com/yosiwizman/bulkig-pro/issues');
+            },
+          },
+        ],
+      },
+    ];
+    
+    const menu = Menu.buildFromTemplate(template);
+    Menu.setApplicationMenu(menu);
+  } else {
+    // Windows/Linux menu
+    const template: Electron.MenuItemConstructorOptions[] = [
+      {
+        label: 'File',
+        submenu: [
+          { label: 'Quit', role: 'quit', accelerator: 'Ctrl+Q' },
+        ],
+      },
+      {
+        label: 'Edit',
+        submenu: [
+          { label: 'Undo', role: 'undo', accelerator: 'Ctrl+Z' },
+          { label: 'Redo', role: 'redo', accelerator: 'Ctrl+Y' },
+          { type: 'separator' },
+          { label: 'Cut', role: 'cut', accelerator: 'Ctrl+X' },
+          { label: 'Copy', role: 'copy', accelerator: 'Ctrl+C' },
+          { label: 'Paste', role: 'paste', accelerator: 'Ctrl+V' },
+          { label: 'Select All', role: 'selectAll', accelerator: 'Ctrl+A' },
+        ],
+      },
+      {
+        label: 'View',
+        submenu: [
+          { label: 'Reload', role: 'reload', accelerator: 'Ctrl+R' },
+          { label: 'Force Reload', role: 'forceReload', accelerator: 'Ctrl+Shift+R' },
+          { label: 'Toggle Developer Tools', role: 'toggleDevTools', accelerator: 'F12' },
+          { type: 'separator' },
+          { label: 'Actual Size', role: 'resetZoom', accelerator: 'Ctrl+0' },
+          { label: 'Zoom In', role: 'zoomIn', accelerator: 'Ctrl+Plus' },
+          { label: 'Zoom Out', role: 'zoomOut', accelerator: 'Ctrl+-' },
+          { type: 'separator' },
+          { label: 'Toggle Fullscreen', role: 'togglefullscreen', accelerator: 'F11' },
+        ],
+      },
+      {
+        label: 'Help',
+        submenu: [
+          {
+            label: 'Open Logs Folder',
+            click: () => {
+              const logsFolder = getLogsFolder();
+              shell.openPath(logsFolder);
+            },
+          },
+          { type: 'separator' },
+          {
+            label: 'Report Issue',
+            click: () => {
+              shell.openExternal('https://github.com/yosiwizman/bulkig-pro/issues');
+            },
+          },
         ],
       },
     ];

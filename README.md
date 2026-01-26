@@ -213,6 +213,44 @@ MIT License - See LICENSE file for details
 
 Contributions are welcome! Please read CONTRIBUTING.md for guidelines.
 
+## 🔧 Troubleshooting
+
+### App Won't Open (Windows)
+
+If BulkIG Pro installs but doesn't open, check these common causes:
+
+1. **Windows SmartScreen Warning**
+   - Click "More info" → "Run anyway" when prompted
+   - The app is safe but not yet code-signed
+
+2. **Windows Defender Quarantine**
+   - Open Windows Security → Virus & threat protection
+   - Check Protection history for blocked items
+   - If BulkIG.Pro is listed, click "Allow on device"
+
+3. **Check the Logs**
+   - Open the app's logs folder: `%APPDATA%\BulkIG Pro\BulkIG-Pro\`
+   - Or via the app menu: **Help → Open Logs Folder**
+   - Review `startup.log` and `crash.log` for error details
+
+4. **Port Already in Use**
+   - Another app may be using port 4011
+   - Close other instances or restart your computer
+
+### Logs Location
+
+| Platform | Path |
+|----------|------|
+| **Windows** | `%APPDATA%\BulkIG Pro\BulkIG-Pro\` |
+| **macOS** | `~/Library/Application Support/BulkIG Pro/BulkIG-Pro/` |
+| **Linux** | `~/.config/BulkIG Pro/BulkIG-Pro/` |
+
+Log files:
+- `startup.log` - App startup events and system info
+- `crash.log` - Unhandled errors and crashes  
+- `server.log` - Backend server output
+- `server-error.log` - Backend errors
+
 ## 🐛 Known Issues
 
 - Stories API integration pending Instagram API updates
