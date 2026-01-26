@@ -1,0 +1,5 @@
+# CODEOWNERS - defines who must review code changes
+# https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+
+# Default: require review from repo owner for all changes
+* @yosiwizman
