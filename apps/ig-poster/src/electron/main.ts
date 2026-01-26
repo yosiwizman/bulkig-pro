@@ -468,26 +468,9 @@ function createWindow() {
     mainWindow.webContents.openDevTools({ mode: 'detach' });
   }
 
-  // Don't immediately try to load server URL, wait for bootstrap to handle it
-  // This prevents race conditions on macOS where the window loads before server is ready
-  if (process.platform === 'darwin') {
-    console.log('[ELECTRON] Deferring URL load on macOS to bootstrap');
-  } else {
-    // On other platforms, attempt load
-    mainWindow.loadURL('http://localhost:4011').catch((error) => {
-      console.error('[ELECTRON] Failed to load URL:', error);
-      // Fallback to loading the HTML file directly
-      const htmlPath = app.isPackaged
-        ? path.join(app.getAppPath(), 'apps', 'ig-poster', 'public', 'index.html')
-        : path.join(__dirname, '..', '..', 'public', 'index.html');
-      
-      if (fs.existsSync(htmlPath)) {
-        mainWindow?.loadFile(htmlPath);
-      } else {
-        console.error('[ELECTRON] HTML file not found at:', htmlPath);
-      }
-    });
-  }
+  // Don't immediately try to load server URL, let bootstrap handle it
+  // This prevents race conditions where createWindow and bootstrap both try to load URLs
+  console.log('[ELECTRON] Window created, deferring URL load to bootstrap');
 }
 
 function createTray() {
