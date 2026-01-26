@@ -64,18 +64,18 @@ jobs:
             ## Installation
             
             ```bash
-            git clone https://github.com/yosiwizman/bulkig.git
-            cd bulkig
+            git clone https://github.com/yosiwizman/bulkig-pro.git
+            cd bulkig-pro
             git checkout ${{ steps.changelog.outputs.tag_name }}
             pnpm install
             pnpm build
             ```
             
-            ## Docker Installation
+            ## Desktop App
             
-            ```bash
-            docker pull ghcr.io/yosiwizman/bulkig:${{ steps.changelog.outputs.tag_name }}
-            ```
+            Download the installer from the assets below:
+            - **Windows**: `BulkIG.Pro.Setup.*.exe`
+            - **macOS**: `BulkIG.Pro-*.dmg` or `.zip`
             
           draft: false
           prerelease: false

@@ -111,6 +111,15 @@
       "target": "nsis",
       "icon": "assets/icon.png"
     },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "BulkIG Pro",
+      "runAfterFinish": true
+    },
     "mac": {
       "category": "public.app-category.social-networking",
       "icon": "assets/icon.icns",

@@ -2,6 +2,15 @@
 
 Enhanced version with dual-platform support.
 
+## 📦 bulkig vs bulkig-pro
+
+| Repository | Description | Usage |
+|------------|-------------|-------|
+| **bulkig** (private) | Core browser-based app | Development only, runs via `ts-node` at localhost:4010 |
+| **bulkig-pro** (this repo) | Packaged desktop app | Electron-wrapped, installable on Windows/macOS/Linux |
+
+**This is the public repository** containing the packaged desktop application. Download installers from [Releases](https://github.com/yosiwizman/bulkig-pro/releases).
+
 ## Port Configuration
 - Main app: 4011 (original uses 4010)
 - Static server: 5006 (original uses 5005)
@@ -18,7 +27,7 @@ Run `pnpm migrate` to import drafts from the original installation.
 - ✅ Single Meta API setup for both platforms
 - ✅ Platform-specific scheduling
 
-[![CI/CD](https://github.com/yosiwizman/bulkig/workflows/CI/badge.svg)](https://github.com/yosiwizman/bulkig/actions)
+[![CI/CD](https://github.com/yosiwizman/bulkig-pro/workflows/CI/badge.svg)](https://github.com/yosiwizman/bulkig-pro/actions)
 [![License: Proprietary](https://img.shields.io/badge/License-Proprietary-red.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-20+-green.svg)](https://nodejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.0+-blue.svg)](https://www.typescriptlang.org/)
