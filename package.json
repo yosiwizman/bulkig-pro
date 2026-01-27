@@ -106,8 +106,7 @@
       "!node_modules/**/LICENSE"
     ],
     "asarUnpack": [
-      "dist/**",
-      "node_modules/**"
+      "dist/**"
     ],
     "win": {
       "target": "nsis",
