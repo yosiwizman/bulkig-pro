@@ -103,6 +103,8 @@ let tray: Tray | null = null;
 let serverProcess: ChildProcess | null = null;
 let healthCheckInterval: NodeJS.Timeout | null = null;
 let isQuitting = false; // Track app quit state
+let isSafeMode = false; // Track if running in safe mode (GPU disabled)
+let serverPort = 4011; // Will be updated when server starts
 
 function getAppDataRoot() {
   const root = path.join(app.getPath('userData'), 'BulkIG-Pro');
@@ -112,7 +114,37 @@ function getAppDataRoot() {
   return { root, inbox, license: path.join(root, 'license.json') };
 }
 
-async function waitForServer(base = 'http://localhost:4011', timeoutMs = 30000) {
+/**
+ * Read the dynamic port written by the server.
+ * Falls back to 4011 if port file doesn't exist or can't be read.
+ */
+function readServerPort(): number {
+  try {
+    const { root } = getAppDataRoot();
+    const portFilePath = path.join(root, '.server-port');
+    
+    if (fs.existsSync(portFilePath)) {
+      const portStr = fs.readFileSync(portFilePath, 'utf8').trim();
+      const port = parseInt(portStr, 10);
+      
+      if (!isNaN(port) && port > 0 && port < 65536) {
+        console.log(`[ELECTRON] Read server port from file: ${port}`);
+        writeStartupLog('Read dynamic server port', { port });
+        return port;
+      }
+    }
+  } catch (err) {
+    console.warn('[ELECTRON] Failed to read server port file, using default 4011');
+  }
+  
+  return 4011; // Default fallback
+}
+
+async function waitForServer(base: string | null = null, timeoutMs = 30000) {
+  // Use dynamic port if not specified
+  if (!base) {
+    base = `http://localhost:${serverPort}`;
+  }
   const start = Date.now();
   let attempts = 0;
   let retryDelay = 500; // Start with 500ms delay
@@ -340,14 +372,30 @@ ${alternativePaths.map(p => '- ' + p).join('\n')}
       fs.appendFileSync(path.join(root, 'server.log'), `\n[EXIT] ${new Date().toISOString()} code=${code}\n`);
     } catch {}
     
-    // If server exits with non-zero code during startup, show error dialog
+    // If server exits with non-zero code during startup, show error dialog with log tail
     if (code !== 0 && code !== null) {
       const logsFolder = getLogsFolder();
+      const { root } = getAppDataRoot();
+      const errorLogPath = path.join(root, 'server-error.log');
+      
+      // Read last 50 lines of error log
+      let errorTail = 'No error log available';
+      try {
+        if (fs.existsSync(errorLogPath)) {
+          const content = fs.readFileSync(errorLogPath, 'utf8');
+          const lines = content.split('\n').filter(l => l.trim());
+          errorTail = lines.slice(-50).join('\n');
+          if (errorTail.length > 2000) {
+            errorTail = '...' + errorTail.slice(-2000); // Limit to last 2000 chars
+          }
+        }
+      } catch {}
+      
       dialog.showMessageBox({
         type: 'error',
         title: 'Server Stopped Unexpectedly',
         message: `The BulkIG Pro server exited with code ${code}.`,
-        detail: `This may indicate a startup problem.\n\nLogs folder: ${logsFolder}`,
+        detail: `This may indicate a startup problem.\n\n=== Last Error Log Lines ===\n${errorTail}\n\n=== Logs Folder ===\n${logsFolder}`,
         buttons: ['Open Logs Folder', 'Close'],
         defaultId: 0,
       }).then((result) => {
@@ -418,7 +466,45 @@ function createWindow() {
   // Add developer tools in case of issues
   mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL) => {
     console.error('[ELECTRON] Failed to load:', errorDescription, validatedURL);
-    // Show error page
+    writeStartupLog('Renderer did-fail-load', { errorCode, errorDescription, validatedURL, safeMode: isSafeMode });
+    
+    // If already in safe mode and still failing, show detailed error
+    if (isSafeMode) {
+      mainWindow?.loadURL(`data:text/html,
+        <html>
+          <head>
+            <style>
+              body { font-family: -apple-system, system-ui, sans-serif; padding: 40px; background: #1a1a1a; color: #fff; }
+              h1 { color: #ff6b6b; }
+              p { line-height: 1.6; }
+              button { padding: 10px 20px; background: #22c55e; color: #fff; border: none; border-radius: 4px; cursor: pointer; margin: 5px; }
+              .logs { background: #0a0a0a; padding: 15px; border-radius: 4px; margin-top: 15px; font-family: monospace; font-size: 12px; }
+            </style>
+          </head>
+          <body>
+            <h1>Connection Error (Safe Mode)</h1>
+            <p>Unable to connect to the BulkIG Pro server even in safe mode.</p>
+            <p><strong>Error:</strong> ${errorDescription}</p>
+            <p>The server may still be starting, or there may be a port conflict.</p>
+            <div class="logs">
+              <p><strong>Error Code:</strong> ${errorCode}</p>
+              <p><strong>URL:</strong> ${validatedURL}</p>
+              <p><strong>Server Port:</strong> ${serverPort}</p>
+            </div>
+            <button onclick="location.reload()">Retry</button>
+            <button onclick="require('electron').shell.openPath('${getLogsFolder().replace(/\\/g, '\\\\')}');">Open Logs</button>
+          </body>
+        </html>`);
+      return;
+    }
+    
+    // First failure - try safe mode (disable GPU)
+    console.log('[ELECTRON] Entering safe mode (disabling GPU acceleration)');
+    writeStartupLog('Entering safe mode after renderer failure');
+    app.disableHardwareAcceleration();
+    isSafeMode = true;
+    
+    // Show error page with safe mode retry
     mainWindow?.loadURL(`data:text/html,
       <html>
         <head>
@@ -433,15 +519,43 @@ function createWindow() {
           <h1>Connection Error</h1>
           <p>Unable to connect to the BulkIG Pro server.</p>
           <p>Error: ${errorDescription}</p>
-          <p>The server may still be starting. Please wait a moment...</p>
-          <button onclick="location.reload()">Retry</button>
+          <p><strong>Switching to Safe Mode...</strong> (GPU acceleration disabled)</p>
+          <p>The server may still be starting. Retrying...</p>
+          <button onclick="location.reload()">Retry Now</button>
         </body>
       </html>`);
     
-    // Retry after 3 seconds
+    // Retry after 3 seconds in safe mode
     setTimeout(() => {
-      mainWindow?.loadURL('http://localhost:4011');
+      mainWindow?.loadURL(`http://localhost:${serverPort}`);
     }, 3000);
+  });
+  
+  // Handle render process crashes
+  mainWindow.webContents.on('render-process-gone', (event, details) => {
+    console.error('[ELECTRON] Render process gone:', details);
+    writeStartupLog('Render process gone', { reason: details.reason, exitCode: details.exitCode, safeMode: isSafeMode });
+    writeCrashLog(new Error(`Render process gone: ${details.reason}`), 'render-process-gone');
+    
+    if (!isSafeMode) {
+      console.log('[ELECTRON] Entering safe mode after render crash');
+      app.disableHardwareAcceleration();
+      isSafeMode = true;
+    }
+    
+    // Show error dialog
+    dialog.showMessageBox({
+      type: 'error',
+      title: 'Renderer Crashed',
+      message: `The renderer process crashed (${details.reason}).`,
+      detail: `Safe Mode: ${isSafeMode ? 'ON' : 'Activating...'}\n\nThe window will reload automatically.`,
+      buttons: ['OK'],
+    }).then(() => {
+      // Reload the window
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.reload();
+      }
+    }).catch(() => {});
   });
 
   mainWindow.on('close', (e) => {
@@ -550,10 +664,11 @@ function startHealthMonitoring() {
   
   let failureCount = 0;
   const maxFailures = 3;
+  const healthUrl = `http://localhost:${serverPort}/health`;
   
   healthCheckInterval = setInterval(async () => {
     try {
-      const response = await fetch('http://localhost:4011/health', { 
+      const response = await fetch(healthUrl, { 
         timeout: 5000 as any,
         signal: AbortSignal.timeout(5000)
       });
@@ -597,12 +712,12 @@ function startHealthMonitoring() {
         console.log('[HEALTH] Starting server...');
         startServer();
         
-        // Wait for server to come back
-        waitForServer('http://localhost:4011', 30000).then(ok => {
+      // Wait for server to come back
+        waitForServer(`http://localhost:${serverPort}`, 30000).then(ok => {
           if (ok) {
             console.log('[HEALTH] Server recovered successfully');
             failureCount = 0;
-            mainWindow?.loadURL('http://localhost:4011');
+            mainWindow?.loadURL(`http://localhost:${serverPort}`);
           } else {
             console.error('[HEALTH] Server recovery failed');
             mainWindow?.loadURL(`data:text/html,
@@ -628,6 +743,13 @@ async function bootstrap() {
     
     // Start server first
     startServer();
+    
+    // Wait a moment for server to write port file
+    await new Promise(resolve => setTimeout(resolve, 500));
+    
+    // Read the dynamic port from server
+    serverPort = readServerPort();
+    console.log(`[ELECTRON] Using server port: ${serverPort}`);
     
     // Create window immediately
     createWindow();
@@ -708,12 +830,13 @@ async function bootstrap() {
     
     // Wait for server with platform-specific timeout
     const initialTimeout = process.platform === 'darwin' ? 25000 : 15000;
-    const initialOk = await waitForServer('http://localhost:4011', initialTimeout);
+    const serverUrl = `http://localhost:${serverPort}`;
+    const initialOk = await waitForServer(serverUrl, initialTimeout);
     
     if (initialOk) {
       console.log('[ELECTRON] Server is ready, loading application...');
       // Load the actual application
-      await mainWindow?.loadURL('http://localhost:4011');
+      await mainWindow?.loadURL(serverUrl);
       
       // Start periodic health checks
       startHealthMonitoring();
@@ -722,10 +845,10 @@ async function bootstrap() {
       
       // Continue trying in background
       const retryInBackground = async () => {
-        const retryOk = await waitForServer('http://localhost:4011', 30000);
+        const retryOk = await waitForServer(serverUrl, 30000);
         if (retryOk) {
           console.log('[ELECTRON] Server finally responded, loading app');
-          mainWindow?.loadURL('http://localhost:4011');
+          mainWindow?.loadURL(serverUrl);
           startHealthMonitoring(); // Start health checks once server is ready
         }
       };
@@ -773,9 +896,9 @@ async function bootstrap() {
             <ol>
               <li>Wait a moment and click Retry</li>
               <li>Restart the application</li>
-              <li>Check if port 4011 is already in use</li>
+              <li>Check if port ${serverPort} is already in use</li>
             </ol>
-            <button onclick="location.href='http://localhost:4011'">Retry Connection</button>
+            <button onclick="location.href='http://localhost:${serverPort}'">Retry Connection</button>
             <button onclick="location.reload()">Reload</button>
             <p>If reloading doesn't help, quit (Cmd+Q) and reopen the app.</p>
             <div class="logs">
@@ -856,6 +979,17 @@ app.on('ready', () => {
       {
         label: 'Help',
         submenu: [
+          {
+            label: 'Restart in Safe Mode',
+            click: () => {
+              console.log('[ELECTRON] User requested safe mode restart');
+              app.disableHardwareAcceleration();
+              isSafeMode = true;
+              app.relaunch();
+              app.quit();
+            },
+          },
+          { type: 'separator' },
           {
             label: 'Open Logs Folder',
             click: () => {

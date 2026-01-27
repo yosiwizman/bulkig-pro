@@ -55,8 +55,12 @@ import { FileWatcher } from './watcher';
 import { Publisher } from './publisher';
 import { addLog, getLogs, clearLogs } from './logger';
 import { HistoryRequestSchema, KeywordsMutationRequestSchema, CaptionRequestSchema } from './types';
+import { findAvailablePort } from './find-available-port';
 
 const app = express();
+
+// Runtime port - will be set after port discovery
+let activePort: number = 4011;
 
 // Basic caption sanitizer to remove camera/file artifacts like IMG_1234, WA0004, date stamps
 function sanitizeCaptionServer(text?: string): string {
@@ -1734,10 +1738,84 @@ app.post('/fb/publish', async (req, res) => {
   }
 });
 
-function startServices() {
+/**
+ * Write the selected port to a file for Electron to read.
+ * This enables dynamic port communication between server and Electron.
+ */
+function writePortFile(port: number): void {
+  try {
+    const portFilePath = process.env.BULKIG_PRO_DATA_DIR 
+      ? path.join(process.env.BULKIG_PRO_DATA_DIR, '.server-port')
+      : path.join(os.homedir(), 'BulkIG-Pro', '.server-port');
+    
+    // Ensure directory exists
+    const dir = path.dirname(portFilePath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    
+    fs.writeFileSync(portFilePath, String(port), 'utf8');
+    console.log(`[PORT] Wrote port ${port} to ${portFilePath}`);
+  } catch (err: any) {
+    console.error('[PORT] Failed to write port file:', err?.message || err);
+    // Non-fatal - Electron can fall back to default port
+  }
+}
+
+/**
+ * Ensure all required directories exist before starting services.
+ * This prevents "ENOENT" errors from file watcher and other components.
+ */
+function ensureDirectoriesExist(): void {
+  const directories = [
+    cfg.inboxPath,
+    path.join(cfg.inboxPath, 'archive'),
+    path.join(cfg.inboxPath, 'failed'),
+    process.env.BULKIG_PRO_DATA_DIR || path.join(os.homedir(), 'BulkIG-Pro'),
+  ];
+  
+  for (const dir of directories) {
+    try {
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+        console.log(`[STARTUP] Created directory: ${dir}`);
+      }
+    } catch (err: any) {
+      console.error(`[STARTUP] Failed to create directory ${dir}:`, err?.message || err);
+      // Continue - some directories may be optional
+    }
+  }
+}
+
+async function startServices() {
   console.log('='.repeat(50));
   console.log('🚀 BulkIG Starting...');
   console.log('='.repeat(50));
+
+  // Ensure required directories exist first
+  ensureDirectoriesExist();
+
+  // Find an available port (dynamic port selection)
+  const preferredPort = cfg.port;
+  try {
+    activePort = await findAvailablePort(preferredPort, 20);
+    
+    if (activePort !== preferredPort) {
+      console.log(`[PORT] ⚠️  Preferred port ${preferredPort} was in use`);
+      console.log(`[PORT] ✅ Using fallback port ${activePort}`);
+      addLog('warn', `Port ${preferredPort} in use, using ${activePort}`, { preferred: preferredPort, actual: activePort });
+    } else {
+      console.log(`[PORT] ✅ Using preferred port ${activePort}`);
+    }
+    
+    // Write port to file for Electron to read
+    writePortFile(activePort);
+  } catch (portErr: any) {
+    console.error('[PORT] ❌ Failed to find available port:', portErr?.message || portErr);
+    addLog('error', 'Failed to find available port', { error: portErr?.message || String(portErr) });
+    // Fall back to configured port and let app.listen handle the error
+    activePort = preferredPort;
+  }
 
   watcher.start();
   publisher.start();
@@ -1747,19 +1825,9 @@ function startServices() {
     try { scheduler.autoRepostTick(); } catch {}
   }, 60 * 60 * 1000);
 
-  // Kill any existing node processes on the port before starting
-  if (os.platform() === 'win32') {
-    try {
-      require('child_process').execSync(`netstat -ano | findstr :${cfg.port} | findstr LISTENING`, { encoding: 'utf8' });
-      console.log('[STARTUP] Killing existing process on port', cfg.port);
-      require('child_process').execSync(`for /f "tokens=5" %a in ('netstat -ano ^| findstr :${cfg.port} ^| findstr LISTENING') do taskkill /F /PID %a`, { shell: 'cmd.exe' });
-    } catch {
-      // No process found on port, continue
-    }
-  }
-
-  app.listen(cfg.port, () => {
-    console.log(`✅ Server running on http://localhost:${cfg.port}`);
+  // Start the server with error handling for port conflicts
+  const server = app.listen(activePort, () => {
+    console.log(`✅ Server running on http://localhost:${activePort}`);
     console.log(`📁 Watching: ${cfg.inboxPath}`);
     console.log(`🖼️  Static server: http://localhost:${cfg.staticPort}`);
     console.log(`🎯 Mock mode: ${cfg.mock ? 'ON' : 'OFF'}`);
@@ -1767,8 +1835,21 @@ function startServices() {
       console.log('[PRODUCTION] Live Instagram posting enabled!');
     }
     console.log('='.repeat(50));
-    // Start Cloudflare tunnel asynchronously with retries
-    void startTunnelWithRetries();
+    // Start Cloudflare tunnel asynchronously - failures are non-fatal
+    void startTunnelSafe();
+  });
+  
+  // Handle server errors (e.g., EADDRINUSE if port finder race condition)
+  server.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(`[SERVER] ❌ Port ${activePort} is already in use!`);
+      console.error('[SERVER] Another instance may be running. Please close it and try again.');
+      addLog('error', `Port ${activePort} in use`, { code: err.code });
+    } else {
+      console.error('[SERVER] ❌ Server error:', err.message);
+      addLog('error', 'Server error', { code: err.code, message: err.message });
+    }
+    process.exit(1);
   });
 }
 
@@ -1778,7 +1859,35 @@ process.on('SIGINT', () => {
   process.exit(0);
 });
 
-startServices();
+// Handle uncaught errors gracefully
+process.on('uncaughtException', (err) => {
+  console.error('[FATAL] Uncaught exception:', err?.message || err);
+  addLog('error', 'Uncaught exception', { message: err?.message, stack: err?.stack });
+  // Don't exit immediately - let error be logged
+  setTimeout(() => process.exit(1), 100);
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[FATAL] Unhandled rejection:', reason);
+  addLog('error', 'Unhandled rejection', { reason: String(reason) });
+});
+
+void startServices();
+
+/**
+ * Start Cloudflare tunnel with retries, wrapped in safety layer.
+ * Tunnel failures are logged but NEVER crash the server.
+ */
+async function startTunnelSafe(): Promise<void> {
+  try {
+    await startTunnelWithRetries();
+  } catch (err: any) {
+    // This should never happen since startTunnelWithRetries catches its own errors,
+    // but we add this as an extra safety layer
+    console.error('[TUNNEL] Unexpected error (non-fatal):', err?.message || err);
+    addLog('warn', '[TUNNEL] Unexpected error, continuing without tunnel', { error: err?.message });
+  }
+}
 
 async function startTunnelWithRetries() {
   for (let attempt = 1; attempt <= MAX_TUNNEL_ATTEMPTS; attempt++) {
@@ -1795,15 +1904,17 @@ async function startTunnelWithRetries() {
           console.log(`[TUNNEL] cloudflared installed to: ${installedTo}`);
         }
       } catch (instErr: any) {
-        console.error('[TUNNEL] Installation failed:', instErr?.message || instErr);
-        throw instErr;
+        console.error('[TUNNEL] Installation failed (non-fatal):', instErr?.message || instErr);
+        addLog('warn', '[TUNNEL] Installation failed', { error: instErr?.message });
+        // Don't throw - continue without tunnel
+        return;
       }
 
-      const t = cloudflaredTunnel({ "--url": `http://localhost:${cfg.port}` });
+      const t = cloudflaredTunnel({ "--url": `http://localhost:${activePort}` });
       // Handle child error so process doesn't crash on ENOENT
       if (t.child && typeof t.child.once === 'function') {
         t.child.once('error', (err: any) => {
-          console.error('[TUNNEL] Child process error:', err?.message || err);
+          console.error('[TUNNEL] Child process error (non-fatal):', err?.message || err);
         });
       }
       // Wait for URL or error/timeout
