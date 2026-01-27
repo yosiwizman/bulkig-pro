@@ -206,7 +206,9 @@ function startServer() {
   } else {
     // Spawn compiled server for production as pure Node using Electron's embedded Node runtime
     const appPath = app.getAppPath();
-    let serverEntry = path.resolve(appPath, 'apps', 'ig-poster', 'dist', 'index.js');
+    // New structure: pnpm deploy puts everything directly in the app directory
+    // dist/index.js is the server entry point
+    let serverEntry = path.resolve(appPath, 'dist', 'index.js');
 
     // Minimal persistent logging for diagnostics
     const { root } = getAppDataRoot();
@@ -225,10 +227,11 @@ function startServer() {
       console.error('[SERVER] Server entry not found:', serverEntry);
       try { fs.appendFileSync(errorLog, `[ERROR] Server entry not found: ${serverEntry}\n`); } catch {}
       
-      // Try alternative paths
+      // Try alternative paths (for backwards compatibility and different packaging scenarios)
       const alternativePaths = [
-        path.join(appPath, 'dist', 'index.js'),
+        path.join(appPath, 'apps', 'ig-poster', 'dist', 'index.js'), // legacy path
         path.join(appPath, 'dist', 'apps', 'ig-poster', 'index.js'),
+        path.join(process.resourcesPath, 'app', 'dist', 'index.js'),
         path.join(process.resourcesPath, 'app', 'apps', 'ig-poster', 'dist', 'index.js'),
         path.join(appPath, 'index.js'),
         path.join(appPath, 'server.js'),

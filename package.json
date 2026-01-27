@@ -41,7 +41,8 @@
     "migrate": "tsx scripts/migrate-settings.ts",
     "check-ports": "tsx scripts/check-ports.ts",
     "electron:dev": "electron apps/ig-poster/dist/electron/main.js",
-    "electron:build": "pnpm build && electron-builder",
+    "electron:prepare": "node scripts/prepare-electron-build.js",
+    "electron:build": "pnpm build && pnpm electron:prepare && electron-builder",
     "dist:win": "pnpm electron:build --win",
     "dist:mac": "pnpm electron:build --mac",
     "dist:all": "pnpm electron:build -mwl",
@@ -62,7 +63,7 @@
     "release:minor": "npm version minor && git push --tags",
     "release:major": "npm version major && git push --tags",
     "prepare": "husky install || true",
-    "postinstall": "electron-builder install-app-deps",
+    "postinstall": "node -e \"try{require('electron-builder').installAppDeps()}catch(e){console.log('postinstall skipped:',e.message)}\" || true",
     "rebuild": "electron-rebuild -f -w whatwg-url",
     "precommit": "lint-staged",
     "security:audit": "pnpm audit --audit-level moderate",
@@ -77,20 +78,21 @@
       "prettier --write"
     ]
   },
-  "main": "apps/ig-poster/dist/electron/main.js",
+  "main": "dist/electron/main.js",
   "build": {
     "appId": "com.bulkig.pro",
     "productName": "BulkIG Pro",
     "directories": {
-      "output": "dist"
+      "output": "release",
+      "app": "build-artifacts/electron-deploy"
     },
     "asar": false,
     "npmRebuild": false,
     "nodeGypRebuild": false,
     "buildDependenciesFromSource": false,
     "files": [
-      "apps/ig-poster/dist/**",
-      "apps/ig-poster/public/**",
+      "dist/**",
+      "public/**",
       "node_modules/**",
       "package.json",
       "assets/**",
@@ -104,7 +106,7 @@
       "!node_modules/**/LICENSE"
     ],
     "asarUnpack": [
-      "apps/ig-poster/dist/**",
+      "dist/**",
       "node_modules/**"
     ],
     "win": {
