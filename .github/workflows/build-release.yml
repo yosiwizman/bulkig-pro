@@ -54,20 +54,72 @@ jobs:
     - name: Build application
       run: pnpm run build
       
+    - name: Prepare electron build with pnpm deploy
+      run: pnpm electron:prepare
+      
+    - name: Verify critical runtime dependencies
+      shell: bash
+      run: |
+        echo "Verifying critical dependencies in packaged build..."
+        DEPLOY_DIR="build-artifacts/electron-deploy"
+        REQUIRED_DEPS="express body-parser depd cors multer mime-types node-fetch zod chokidar dotenv"
+        MISSING=""
+        for dep in $REQUIRED_DEPS; do
+          if [ ! -d "$DEPLOY_DIR/node_modules/$dep" ]; then
+            MISSING="$MISSING $dep"
+          fi
+        done
+        if [ -n "$MISSING" ]; then
+          echo "::error::Missing critical dependencies:$MISSING"
+          echo "The packaged app will fail at runtime!"
+          exit 1
+        fi
+        echo "✓ All critical dependencies verified"
+        
     - name: Build for Windows
       if: matrix.os == 'windows-latest'
-      run: pnpm electron:build --win --publish never
+      run: pnpm exec electron-builder --win --publish never
       
     - name: Build for macOS
       if: matrix.os == 'macos-latest'
-      run: pnpm electron:build --mac --publish never
+      run: pnpm exec electron-builder --mac --publish never
       
+    - name: Verify packaged app dependencies (Windows)
+      if: matrix.os == 'windows-latest'
+      shell: bash
+      run: |
+        echo "Verifying packaged Windows app..."
+        UNPACKED_DIR="release/win-unpacked/resources/app"
+        if [ ! -d "$UNPACKED_DIR/node_modules/depd" ]; then
+          echo "::error::depd missing from packaged Windows app!"
+          ls -la "$UNPACKED_DIR/node_modules/" | head -20 || true
+          exit 1
+        fi
+        echo "✓ Windows package verified"
+        
+    - name: Verify packaged app dependencies (macOS)
+      if: matrix.os == 'macos-latest'
+      shell: bash
+      run: |
+        echo "Verifying packaged macOS app..."
+        # macOS app bundle structure
+        APP_PATH=$(find release -name "*.app" -type d | head -1)
+        if [ -n "$APP_PATH" ]; then
+          UNPACKED_DIR="$APP_PATH/Contents/Resources/app"
+          if [ ! -d "$UNPACKED_DIR/node_modules/depd" ]; then
+            echo "::error::depd missing from packaged macOS app!"
+            ls -la "$UNPACKED_DIR/node_modules/" | head -20 || true
+            exit 1
+          fi
+          echo "✓ macOS package verified"
+        fi
+        
     - name: Upload Windows artifacts
       if: matrix.os == 'windows-latest'
       uses: actions/upload-artifact@v4
       with:
         name: windows-installer
-        path: dist/*.exe
+        path: release/*.exe
         
     - name: Upload macOS artifacts
       if: matrix.os == 'macos-latest'
@@ -75,8 +127,8 @@ jobs:
       with:
         name: macos-installer
         path: |
-          dist/*.dmg
-          dist/*.zip
+          release/*.dmg
+          release/*.zip
           
   release:
     needs: build
@@ -95,5 +147,16 @@ jobs:
           macos-installer/*.dmg
           macos-installer/*.zip
         generate_release_notes: true
+        body: |
+          ## What's Changed
+          
+          This release includes fixes for dependency packaging issues.
+          
+          ### Fixed
+          - Fixed missing transitive dependencies (e.g., `depd`) that caused the app to crash on startup
+          - Improved build process using `pnpm deploy` for reliable dependency materialization
+          
+          ### Quality
+          - Added CI guardrails to verify critical dependencies are present in packaged builds
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
