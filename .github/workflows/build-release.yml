@@ -54,27 +54,14 @@ jobs:
     - name: Build application
       run: pnpm run build
       
-    - name: Prepare electron build with pnpm deploy
+    - name: Prepare electron build (hoisted node_modules)
       run: pnpm electron:prepare
       
-    - name: Verify critical runtime dependencies
+    - name: Verify critical runtime dependencies (CI guardrail)
       shell: bash
       run: |
-        echo "Verifying critical dependencies in packaged build..."
-        DEPLOY_DIR="build-artifacts/electron-deploy"
-        REQUIRED_DEPS="express body-parser depd cors multer mime-types node-fetch zod chokidar dotenv"
-        MISSING=""
-        for dep in $REQUIRED_DEPS; do
-          if [ ! -d "$DEPLOY_DIR/node_modules/$dep" ]; then
-            MISSING="$MISSING $dep"
-          fi
-        done
-        if [ -n "$MISSING" ]; then
-          echo "::error::Missing critical dependencies:$MISSING"
-          echo "The packaged app will fail at runtime!"
-          exit 1
-        fi
-        echo "✓ All critical dependencies verified"
+        echo "Running CI guardrail: verify-packaged-runtime-deps.mjs"
+        node scripts/verify-packaged-runtime-deps.mjs build-artifacts/electron-deploy
         
     - name: Build for Windows
       if: matrix.os == 'windows-latest'
@@ -150,13 +137,15 @@ jobs:
         body: |
           ## What's Changed
           
-          This release includes fixes for dependency packaging issues.
+          This release fixes the Windows black screen issue caused by missing runtime dependencies.
           
           ### Fixed
-          - Fixed missing transitive dependencies (e.g., `depd`) that caused the app to crash on startup
-          - Improved build process using `pnpm deploy` for reliable dependency materialization
+          - Fixed missing transitive dependencies (`depd`, `merge-descriptors`) that caused Express server crash
+          - Changed to hoisted node_modules (shamefully-hoist=true) for electron-builder compatibility
+          - Server now starts reliably on Windows
           
           ### Quality
-          - Added CI guardrails to verify critical dependencies are present in packaged builds
+          - Added CI guardrail script (`verify-packaged-runtime-deps.mjs`) to prevent shipping broken builds
+          - All 11 critical runtime deps verified before packaging
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
