@@ -86,7 +86,7 @@
       "output": "release",
       "app": "build-artifacts/electron-deploy"
     },
-    "asar": false,
+    "asar": true,
     "npmRebuild": false,
     "nodeGypRebuild": false,
     "buildDependenciesFromSource": false,
