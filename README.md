@@ -281,4 +281,21 @@ For issues and questions:
 
 ---
 
+## 🚀 Release Process
+
+This project uses tag-based releases:
+
+1. **Merge to main** - All CI checks must pass
+2. **Bump version** - Update `package.json` version
+3. **Push tag** - Create and push a version tag:
+   ```bash
+   git tag v0.2.0
+   git push origin v0.2.0
+   ```
+4. **Automatic release** - GitHub Actions builds installers and creates a release
+
+The workflow is idempotent: re-running on the same tag will update assets without failing.
+
+---
+
 Built with ❤️ for content creators and social media managers

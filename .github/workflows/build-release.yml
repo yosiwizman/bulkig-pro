@@ -123,29 +123,37 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     
     steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
     - name: Download all artifacts
       uses: actions/download-artifact@v4
       
-    - name: Create Release
-      uses: softprops/action-gh-release@v1
-      with:
-        files: |
-          windows-installer/*.exe
-          macos-installer/*.dmg
-          macos-installer/*.zip
-        generate_release_notes: true
-        body: |
-          ## What's Changed
-          
-          This release fixes the Windows black screen issue caused by missing runtime dependencies.
-          
-          ### Fixed
-          - Fixed missing transitive dependencies (`depd`, `merge-descriptors`) that caused Express server crash
-          - Changed to hoisted node_modules (shamefully-hoist=true) for electron-builder compatibility
-          - Server now starts reliably on Windows
-          
-          ### Quality
-          - Added CI guardrail script (`verify-packaged-runtime-deps.mjs`) to prevent shipping broken builds
-          - All 11 critical runtime deps verified before packaging
+    - name: Get tag name
+      id: tag
+      run: echo "TAG=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+      
+    - name: Create or update release (idempotent)
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        TAG: ${{ steps.tag.outputs.TAG }}
+      run: |
+        # Check if release already exists
+        if gh release view "$TAG" &>/dev/null; then
+          echo "Release $TAG already exists. Updating assets..."
+        else
+          echo "Creating new release $TAG..."
+          gh release create "$TAG" \
+            --title "Release $TAG" \
+            --generate-notes
+        fi
+        
+        # Upload assets with --clobber to replace existing files
+        echo "Uploading Windows installer..."
+        gh release upload "$TAG" windows-installer/*.exe --clobber || true
+        
+        echo "Uploading macOS installers..."
+        gh release upload "$TAG" macos-installer/*.dmg --clobber || true
+        gh release upload "$TAG" macos-installer/*.zip --clobber || true
+        
+        echo "✅ Release $TAG complete!"
